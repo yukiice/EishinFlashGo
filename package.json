@@ -1,0 +1,26 @@
+{
+  "name": "kazumi-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @kazumi/server --filter @kazumi/web dev",
+    "dev:server": "pnpm --filter @kazumi/server dev",
+    "dev:web": "pnpm --filter @kazumi/web dev",
+    "build": "pnpm --filter @kazumi/shared build && pnpm --filter @kazumi/web build && pnpm --filter @kazumi/server build",
+    "start": "pnpm --filter @kazumi/server start",
+    "test": "vitest run --configLoader native",
+    "test:watch": "vitest --configLoader native",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@kazumi/shared": "workspace:*",
+    "@types/node": "^22.15.3",
+    "playwright": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
