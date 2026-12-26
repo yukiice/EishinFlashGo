@@ -164,7 +164,7 @@ describe('backend integration tests', () => {
     const addr = upstream.server.address() as { port: number };
     upstreamBase = `http://127.0.0.1:${addr.port}`;
 
-    ctx = await createServerApp({ dbPath: ':memory:' });
+    ctx = await createServerApp({ dbPath: ':memory:', config: { host: '127.0.0.1', accessPassword: '' } });
     await ctx.app.listen({ host: '127.0.0.1', port: 0 });
     const appAddr = ctx.app.server.address() as { port: number };
     serverBase = `http://127.0.0.1:${appAddr.port}`;

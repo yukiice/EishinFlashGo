@@ -28,6 +28,7 @@ function resolveHomePath(raw: string): string {
 
 export interface ServerConfig {
   host: string;
+  accessPassword: string;
   port: number;
   dataDir: string;
   dbPath: string;
@@ -42,7 +43,8 @@ export function getServerConfig(): ServerConfig {
   const rawDataDir = process.env.KAZUMI_DATA_DIR || '~/.kazumi-web';
   const dataDir = resolveHomePath(rawDataDir);
   return {
-    host: process.env.HOST || '::',
+    host: process.env.HOST || '127.0.0.1',
+    accessPassword: process.env.KAZUMI_ACCESS_PASSWORD || '',
     port: Number.parseInt(process.env.PORT || '3100', 10) || 3100,
     dataDir,
     dbPath: path.join(dataDir, 'data.db'),

@@ -25,6 +25,8 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [startupError, setStartupError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
@@ -66,16 +68,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setPlugins(pRes.plugins);
         setCollections(cRes.collections);
         setShields(shRes.shields);
+        setReady(true);
       } catch (err) {
+        if (cancelled) return;
         console.error('Failed to bootstrap app state:', err);
-      } finally {
-        if (!cancelled) setReady(true);
+        setStartupError(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     applyM3Theme(settings.seedColor, settings.themeMode);
@@ -88,6 +91,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     mq?.addEventListener?.('change', onChange);
     return () => mq?.removeEventListener?.('change', onChange);
   }, [settings.seedColor, settings.themeMode]);
+
+  if (startupError) {
+    return (
+      <main className="h-full flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <p role="alert">无法加载应用数据，请检查服务器连接后重试。</p>
+        <button
+          type="button"
+          className="rounded-full px-5 py-2 bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]"
+          onClick={() => {
+            setStartupError(false);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          重试
+        </button>
+      </main>
+    );
+  }
 
   return (
     <AppContext.Provider

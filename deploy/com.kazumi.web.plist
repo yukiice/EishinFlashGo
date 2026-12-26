@@ -13,8 +13,6 @@
     <string>/Users/YOUR_USERNAME/Documents/project/EishinFlashGo/apps/server</string>
     <key>EnvironmentVariables</key>
     <dict>
-      <key>HOST</key>
-      <string>::</string>
       <key>PORT</key>
       <string>3100</string>
     </dict>

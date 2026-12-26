@@ -29,34 +29,46 @@ export function PopularPage() {
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<{ message: string; offset: number } | null>(null);
+  const pending = useRef<AbortController | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const fetchPage = useCallback(
-    async (nextOffset: number, reset: boolean, tag: string) => {
+    async (nextOffset: number, tag: string) => {
+      if (pending.current && nextOffset !== 0) return;
+      pending.current?.abort();
+      const controller = new AbortController();
+      pending.current = controller;
+      const { signal } = controller;
       setLoading(true);
-      setError('');
+      setFailure(null);
       try {
         const limit = 24;
         const res = tag
-          ? await api.getPopular({ tag, sort: 'heat', limit, offset: nextOffset })
-          : await api.getTrending(limit, nextOffset);
+          ? await api.getPopular({ tag, sort: 'heat', limit, offset: nextOffset }, signal)
+          : await api.getTrending(limit, nextOffset, signal);
+        if (signal.aborted) return;
         const list = (res.data ?? []).map((entry: unknown) => {
           const e = entry as { subject?: BangumiSubject } & BangumiSubject;
           return e.subject ? e.subject : e;
         });
 
         setItems((prev) => {
-          if (reset) return list;
+          if (nextOffset === 0) return list;
           const seen = new Set(prev.map((x) => x.id));
           return [...prev, ...list.filter((x) => !seen.has(x.id))];
         });
         setOffset(nextOffset + list.length);
         setHasMore(list.length >= limit);
       } catch (err) {
-        setError((err as Error).message);
+        if (!signal.aborted) {
+          setFailure({ message: (err as Error).message, offset: nextOffset });
+        }
       } finally {
-        setLoading(false);
+        if (pending.current === controller) {
+          pending.current = null;
+          setLoading(false);
+        }
       }
     },
     [],
@@ -66,23 +78,27 @@ export function PopularPage() {
     setItems([]);
     setOffset(0);
     setHasMore(true);
-    void fetchPage(0, true, selectedTag);
+    void fetchPage(0, selectedTag);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
   }, [selectedTag, fetchPage]);
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el) return;
+    if (!el || failure || loading || !hasMore || offset === 0) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting && hasMore && !loading) {
-          void fetchPage(offset, false, selectedTag);
+        if (entries[0]?.isIntersecting && !pending.current) {
+          void fetchPage(offset, selectedTag);
         }
       },
       { rootMargin: '300px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasMore, loading, offset, selectedTag, fetchPage]);
+  }, [hasMore, loading, failure, offset, selectedTag, fetchPage]);
 
   return (
     <div className="min-h-full flex flex-col">
@@ -92,7 +108,7 @@ export function PopularPage() {
         actions={
           <button
             type="button"
-            onClick={() => void fetchPage(0, true, selectedTag)}
+            onClick={() => void fetchPage(0, selectedTag)}
             aria-label="刷新"
             className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-[var(--md-sys-color-surface-container-high)] cursor-pointer"
           >
@@ -122,19 +138,6 @@ export function PopularPage() {
         })}
       </div>
 
-      {error && (
-        <div className="mx-4 mb-3 p-3 rounded-2xl bg-[var(--md-sys-color-error)]/10 text-[var(--md-sys-color-error)] text-sm flex items-center justify-between">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => void fetchPage(0, true, selectedTag)}
-            className="underline font-medium cursor-pointer"
-          >
-            重试
-          </button>
-        </div>
-      )}
-
       {/* Grid */}
       <div className="px-4 pb-8 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6 gap-3.5">
         {items.map((subject) => (
@@ -145,6 +148,19 @@ export function PopularPage() {
           />
         ))}
       </div>
+
+      {failure && (
+        <div className="mx-4 mb-3 p-3 rounded-2xl bg-[var(--md-sys-color-error)]/10 text-[var(--md-sys-color-error)] text-sm flex items-center justify-between">
+          <span role="alert">{failure.message}</span>
+          <button
+            type="button"
+            onClick={() => void fetchPage(failure.offset, selectedTag)}
+            className="underline font-medium cursor-pointer"
+          >
+            重试
+          </button>
+        </div>
+      )}
 
       <div ref={sentinelRef} className="py-6 flex justify-center">
         {loading && (

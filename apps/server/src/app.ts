@@ -47,6 +47,10 @@ export async function createServerApp(overrides?: {
 }): Promise<AppContext> {
   const baseConfig = getServerConfig();
   const config: ServerConfig = { ...baseConfig, ...overrides?.config };
+  const password = config.accessPassword;
+  if (!password.trim() && !['127.0.0.1', '::1', 'localhost'].includes(config.host)) {
+    throw new Error('非本机访问需要设置 KAZUMI_ACCESS_PASSWORD，请在 .env 中配置后重启。');
+  }
   const dbPath = overrides?.dbPath ?? config.dbPath;
 
   const db = new KazumiDatabase(dbPath);
@@ -62,6 +66,22 @@ export async function createServerApp(overrides?: {
     logger: false,
     bodyLimit: 15 * 1024 * 1024,
   });
+
+  // Protect the initial document too so browsers authenticate before opening SSE and media URLs.
+  if (password.trim()) {
+    const expected = Buffer.from(`kazumi:${password}`, 'utf8');
+    app.addHook('onRequest', async (req, reply) => {
+      const token = /^Basic +([A-Za-z0-9+/]+=*)$/i.exec(req.headers.authorization ?? '')?.[1];
+      const provided = Buffer.from(token ?? '', 'base64');
+      if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+        return reply
+          .header('WWW-Authenticate', 'Basic realm="Kazumi Web", charset="UTF-8"')
+          .header('Cache-Control', 'no-store')
+          .code(401)
+          .send({ error: '请使用 kazumi 和访问密码登录' });
+      }
+    });
+  }
 
   await app.register(multipart, {
     limits: { fileSize: 12 * 1024 * 1024 },

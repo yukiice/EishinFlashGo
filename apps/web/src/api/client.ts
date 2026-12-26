@@ -133,17 +133,18 @@ export const api = {
     }),
 
   // Bangumi
-  getTrending: (limit = 24, offset = 0) =>
+  getTrending: (limit = 24, offset = 0, signal?: AbortSignal) =>
     requestJson<{ data?: BangumiSubject[]; total?: number }>(
       `/api/bangumi/trending?limit=${limit}&offset=${offset}`,
+      { signal },
     ),
-  getPopular: (params: { tag?: string; sort?: string; limit?: number; offset?: number }) => {
+  getPopular: (params: { tag?: string; sort?: string; limit?: number; offset?: number }, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (params.tag) q.set('tag', params.tag);
     if (params.sort) q.set('sort', params.sort);
     q.set('limit', String(params.limit ?? 24));
     q.set('offset', String(params.offset ?? 0));
-    return requestJson<{ data?: BangumiSubject[]; total?: number }>(`/api/bangumi/popular?${q.toString()}`);
+    return requestJson<{ data?: BangumiSubject[]; total?: number }>(`/api/bangumi/popular?${q.toString()}`, { signal });
   },
   getCalendar: () => requestJson<CalendarDay[]>('/api/bangumi/calendar'),
   searchBangumi: (params: {
