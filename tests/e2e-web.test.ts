@@ -87,4 +87,40 @@ describe('Web UI E2E (iPad Portrait & Landscape viewports)', () => {
     await page.getByText('E2EMockRule').first().waitFor({ state: 'visible' });
     await context.close();
   });
+
+  it('does not trigger brightness or seek gestures on desktop mouse hover over /video player', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    const page = await context.newPage();
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.evaluate(() => {
+      sessionStorage.setItem(
+        'kazumi_playback_payload',
+        JSON.stringify({
+          bangumi: { id: 1, name: 'HoverTest', name_cn: 'HoverTest' },
+          pluginName: 'E2EMockRule',
+          animeTitle: 'HoverTest',
+          animeSrc: 'https://example.com/1',
+          roads: [{ name: 'Road 1', data: ['https://example.com/play/1'], identifier: ['第1集'] }],
+          roadIndex: 0,
+          episodeIndex: 0,
+        }),
+      );
+    });
+
+    await page.goto(`${baseUrl}/video`, { waitUntil: 'domcontentloaded' });
+    const touchArea = page.locator('.player-touch-area');
+    await touchArea.waitFor({ state: 'visible' });
+
+    // Move mouse across the player surface without pressing buttons
+    await page.mouse.move(100, 100);
+    await page.mouse.move(600, 300, { steps: 10 });
+    await page.mouse.move(200, 500, { steps: 10 });
+
+    await expect(page.getByText(/画面亮度/).count()).resolves.toBe(0);
+    await expect(page.getByText(/^\(\+\d+s\)$/).count()).resolves.toBe(0);
+    await context.close();
+  });
 });

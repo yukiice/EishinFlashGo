@@ -19,6 +19,8 @@ import {
   SkipForward,
   Terminal,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -31,6 +33,7 @@ import {
 import { api } from '../api/client';
 import { DanmakuLayer } from '../components/DanmakuLayer';
 import {
+  SourceSheet,
   loadPlaybackPayload,
   savePlaybackPayload,
   type PlaybackLaunchPayload,
@@ -98,8 +101,11 @@ export function VideoPage() {
   const [isWebFullscreen, setIsWebFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [brightnessOverlay, setBrightnessOverlay] = useState(0); // 0..0.75 dark mask
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
   const [hudText, setHudText] = useState('');
   const [isLongPress2x, setIsLongPress2x] = useState(false);
+  const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
 
   // Side / Bottom panels & drawers
   const [sidePanelOpen, setSidePanelOpen] = useState(false);
@@ -118,16 +124,30 @@ export function VideoPage() {
 
   // Gesture & timers
   const hideTimerRef = useRef<number | undefined>(undefined);
+  const hudTimerRef = useRef<number | undefined>(undefined);
   const lastTapRef = useRef<number>(0);
+  const tapTimerRef = useRef<number | undefined>(undefined);
   const longPressTimerRef = useRef<number | undefined>(undefined);
   const preLongPressRateRef = useRef<number>(1.0);
   const gestureRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    pointerType: string;
     startX: number;
     startY: number;
     mode: 'none' | 'seek' | 'brightness';
     startTime: number;
     startBrightness: number;
-  }>({ startX: 0, startY: 0, mode: 'none', startTime: 0, startBrightness: 0 });
+  }>({
+    active: false,
+    pointerId: null,
+    pointerType: 'mouse',
+    startX: 0,
+    startY: 0,
+    mode: 'none',
+    startTime: 0,
+    startBrightness: 0,
+  });
   const watchedAccRef = useRef<number>(0);
   const lastWatchTickRef = useRef<number>(Date.now());
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
@@ -137,13 +157,31 @@ export function VideoPage() {
   const currentEpisodeName = currentRoad?.identifier[episodeIndex] ?? `第${episodeIndex + 1}集`;
   const historyKey = payload ? `${payload.pluginName}${payload.bangumi.id}::online` : '';
 
+  const showHud = useCallback((text: string, durationMs = 1200) => {
+    setHudText(text);
+    window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => setHudText(''), durationMs);
+  }, []);
+
   const showControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
     window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
-      setControlsVisible(false);
+      if (videoRef.current && !videoRef.current.paused) {
+        setControlsVisible(false);
+      }
     }, 3200);
   }, []);
+
+  // Sync payload if navigated to /video with new state (e.g., switching source via SourceSheet)
+  useEffect(() => {
+    const incoming = location.state as PlaybackLaunchPayload | null;
+    if (incoming && incoming !== payload) {
+      setPayload(incoming);
+      setRoadIndex(incoming.roadIndex ?? 0);
+      setEpisodeIndex(incoming.episodeIndex ?? 0);
+    }
+  }, [location.state]);
 
   // Load Bangumi episodes for comments tab
   useEffect(() => {
@@ -391,14 +429,14 @@ export function VideoPage() {
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10);
-        setHudText('+10s');
+        showHud('+10s');
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         video.currentTime = Math.max(0, video.currentTime - 10);
-        setHudText('-10s');
+        showHud('-10s');
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
-        setIsWebFullscreen((v) => !v);
+        void toggleFullscreen();
       } else if (e.key === 'd' || e.key === 'D') {
         e.preventDefault();
         void updateSettings({ danmakuEnabled: !settings.danmakuEnabled });
@@ -411,7 +449,7 @@ export function VideoPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settings.danmakuEnabled, currentRoad, episodeIndex, updateSettings]);
+  }, [settings.danmakuEnabled, currentRoad, episodeIndex, updateSettings, showHud]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -426,8 +464,7 @@ export function VideoPage() {
     if (!video) return;
     const skip = settings.defaultSkipSeconds || 80;
     video.currentTime = Math.min(video.duration || Infinity, video.currentTime + skip);
-    setHudText(`跳过 +${skip}s`);
-    window.setTimeout(() => setHudText(''), 1200);
+    showHud(`跳过 +${skip}s`);
   };
 
   const togglePip = async () => {
@@ -458,19 +495,35 @@ export function VideoPage() {
     if (video && typeof video.webkitShowPlaybackTargetPicker === 'function') {
       video.webkitShowPlaybackTargetPicker();
     } else {
-      setHudText('当前浏览器不支持 AirPlay');
-      window.setTimeout(() => setHudText(''), 1500);
+      showHud('当前浏览器不支持 AirPlay', 1500);
     }
   };
 
   const toggleFullscreen = async () => {
+    const el = containerRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+
     if (isLandscape) {
-      if (!document.fullscreenElement && containerRef.current?.requestFullscreen) {
-        await containerRef.current.requestFullscreen().catch(() => {
+      const fsEl = document.fullscreenElement || doc.webkitFullscreenElement;
+      if (!fsEl) {
+        if (el?.requestFullscreen) {
+          await el.requestFullscreen().catch(() => setIsWebFullscreen((v) => !v));
+        } else if (el?.webkitRequestFullscreen) {
+          await Promise.resolve(el.webkitRequestFullscreen()).catch(() =>
+            setIsWebFullscreen((v) => !v),
+          );
+        } else {
           setIsWebFullscreen((v) => !v);
-        });
-      } else if (document.fullscreenElement) {
+        }
+      } else if (document.exitFullscreen) {
         await document.exitFullscreen().catch(() => {});
+      } else if (doc.webkitExitFullscreen) {
+        await Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
       } else {
         setIsWebFullscreen((v) => !v);
       }
@@ -479,15 +532,37 @@ export function VideoPage() {
     }
   };
 
-  // Pointer gestures on video surface
+  // Pointer gestures on video surface (touch/pen swipe gestures; desktop mouse uses hover/click)
+  const resetGesture = () => {
+    window.clearTimeout(longPressTimerRef.current);
+    if (isLongPress2x && videoRef.current) {
+      videoRef.current.playbackRate = preLongPressRateRef.current;
+      setIsLongPress2x(false);
+    }
+    gestureRef.current.active = false;
+    gestureRef.current.pointerId = null;
+    gestureRef.current.mode = 'none';
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     // Ignore extreme edges to preserve iPad Safari edge-back gesture
-    if (x < 24 || x > rect.width - 24) return;
+    if (e.pointerType !== 'mouse' && (x < 24 || x > rect.width - 24)) return;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
 
     gestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
       startX: x,
       startY: y,
       mode: 'none',
@@ -495,17 +570,32 @@ export function VideoPage() {
       startBrightness: brightnessOverlay,
     };
 
-    window.clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = window.setTimeout(() => {
-      if (gestureRef.current.mode === 'none' && videoRef.current) {
-        preLongPressRateRef.current = videoRef.current.playbackRate;
-        videoRef.current.playbackRate = 2.0;
-        setIsLongPress2x(true);
-      }
-    }, 500);
+    if (e.pointerType !== 'mouse') {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = window.setTimeout(() => {
+        if (gestureRef.current.active && gestureRef.current.mode === 'none' && videoRef.current) {
+          preLongPressRateRef.current = videoRef.current.playbackRate;
+          videoRef.current.playbackRate = 2.0;
+          setIsLongPress2x(true);
+        }
+      }, 500);
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Desktop mouse hover simply shows controls; never triggers seek/brightness!
+    if (!gestureRef.current.active || gestureRef.current.pointerId !== e.pointerId) {
+      if (e.pointerType === 'mouse') {
+        showControlsTemporarily();
+      }
+      return;
+    }
+
+    // Swipe seek / brightness only for touch/pen so desktop mouse drags never misfire
+    if (gestureRef.current.pointerType === 'mouse') {
+      return;
+    }
+
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -527,31 +617,46 @@ export function VideoPage() {
       const deltaSec = (dx / rect.width) * 120;
       const target = Math.max(0, Math.min(duration || 0, gestureRef.current.startTime + deltaSec));
       videoRef.current.currentTime = target;
-      setHudText(`${formatTime(target)} (${deltaSec >= 0 ? '+' : ''}${Math.round(deltaSec)}s)`);
+      showHud(`${formatTime(target)} (${deltaSec >= 0 ? '+' : ''}${Math.round(deltaSec)}s)`);
     } else if (gestureRef.current.mode === 'brightness') {
       const delta = dy / rect.height;
       const next = Math.max(0, Math.min(0.75, gestureRef.current.startBrightness + delta));
       setBrightnessOverlay(next);
-      setHudText(`画面亮度 ${Math.round((1 - next / 0.75) * 100)}%`);
+      showHud(`画面亮度 ${Math.round((1 - next / 0.75) * 100)}%`);
     }
   };
 
-  const handlePointerUp = () => {
-    window.clearTimeout(longPressTimerRef.current);
-    if (isLongPress2x && videoRef.current) {
-      videoRef.current.playbackRate = preLongPressRateRef.current;
-      setIsLongPress2x(false);
-    }
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!gestureRef.current.active || gestureRef.current.pointerId !== e.pointerId) return;
+    const pType = gestureRef.current.pointerType;
+    const wasGesture = gestureRef.current.mode !== 'none' || isLongPress2x;
+    resetGesture();
 
-    if (gestureRef.current.mode !== 'none') {
-      gestureRef.current.mode = 'none';
-      window.setTimeout(() => setHudText(''), 800);
+    if (wasGesture) {
       return;
     }
 
-    // Tap / Double tap
+    // Desktop mouse: click toggles play/pause, double-click toggles fullscreen
+    if (pType === 'mouse') {
+      const now = Date.now();
+      if (now - lastTapRef.current < 260) {
+        window.clearTimeout(tapTimerRef.current);
+        lastTapRef.current = 0;
+        void toggleFullscreen();
+      } else {
+        lastTapRef.current = now;
+        window.clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = window.setTimeout(() => {
+          togglePlay();
+        }, 220);
+      }
+      return;
+    }
+
+    // Touch / iPad: single tap toggles controls, double tap toggles play/pause
     const now = Date.now();
     if (now - lastTapRef.current < 280) {
+      window.clearTimeout(tapTimerRef.current);
       togglePlay();
       lastTapRef.current = 0;
     } else {
@@ -804,6 +909,17 @@ export function VideoPage() {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={resetGesture}
+        onPointerLeave={() => {
+          if (!gestureRef.current.active) {
+            window.clearTimeout(hideTimerRef.current);
+            hideTimerRef.current = window.setTimeout(() => {
+              if (videoRef.current && !videoRef.current.paused) {
+                setControlsVisible(false);
+              }
+            }, 1500);
+          }
+        }}
         className="player-touch-area absolute inset-0 z-20"
       />
 
@@ -878,8 +994,16 @@ export function VideoPage() {
                 <div className="text-sm font-semibold truncate">
                   {payload.bangumi.name_cn || payload.bangumi.name || payload.animeTitle}
                 </div>
-                <div className="text-[11px] text-white/75 truncate">
-                  {currentEpisodeName} · {payload.pluginName}
+                <div className="flex items-center gap-2 text-[11px] text-white/75 truncate">
+                  <span>{currentEpisodeName}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSourceSheetOpen(true)}
+                    className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-[10px] font-medium cursor-pointer"
+                    title="切换播放源"
+                  >
+                    {payload.pluginName} · 换源
+                  </button>
                 </div>
               </div>
             </div>
@@ -950,6 +1074,10 @@ export function VideoPage() {
                   className="pointer-events-none absolute left-0 h-1.5 rounded-full bg-[var(--md-sys-color-primary)]"
                   style={{ width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }}
                 />
+                <div
+                  className="pointer-events-none absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow"
+                  style={{ left: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }}
+                />
               </div>
               <span className="w-12 tabular-nums">{formatTime(duration)}</span>
             </div>
@@ -984,6 +1112,45 @@ export function VideoPage() {
                   <FastForward className="w-3.5 h-3.5" />
                   <span>+{settings.defaultSkipSeconds}s</span>
                 </button>
+
+                {/* Desktop / non-iOS volume control */}
+                <div className="hidden sm:flex items-center gap-1.5 ml-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const v = videoRef.current;
+                      if (!v) return;
+                      v.muted = !v.muted;
+                      setMuted(v.muted);
+                    }}
+                    title={muted ? '取消静音' : '静音'}
+                    className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-4 h-4" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setVolume(val);
+                      if (videoRef.current) {
+                        videoRef.current.volume = val;
+                        videoRef.current.muted = val === 0;
+                        setMuted(val === 0);
+                      }
+                    }}
+                    aria-label="音量"
+                    className="w-16 accent-[var(--md-sys-color-primary)] cursor-pointer"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -1301,6 +1468,12 @@ export function VideoPage() {
           </div>
         </div>
       )}
+      {/* Source switcher sheet inside player */}
+      <SourceSheet
+        open={sourceSheetOpen}
+        onClose={() => setSourceSheetOpen(false)}
+        bangumi={payload.bangumi}
+      />
     </div>
   );
 }

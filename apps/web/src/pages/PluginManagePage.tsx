@@ -368,7 +368,7 @@ export function PluginManagePage() {
       </div>
 
       {/* FAB Menu */}
-      <div className="fixed bottom-20 md:bottom-6 right-6 z-30 flex flex-col items-end gap-2">
+      <div className={`fixed ${isLandscape ? 'bottom-6' : 'bottom-24'} right-6 z-30 flex flex-col items-end gap-2`}>
         {fabOpen && (
           <div className="flex flex-col items-end gap-2 mb-1">
             <button
